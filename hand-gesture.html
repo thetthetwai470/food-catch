@@ -1,0 +1,1008 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gesture Rush</title>
+    <style>
+        /* --- CSS Reset & Base --- */
+        :root {
+            --primary: #FF0055;
+            --secondary: #00FF99;
+            --accent: #00CCFF;
+            --dark: #0a0a0a;
+            --text: #ffffff;
+            --font-main: 'Inter', system-ui, sans-serif;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            background-color: var(--dark);
+            color: var(--text);
+            font-family: var(--font-main);
+            overflow: hidden;
+            /* Prevent scrolling */
+            width: 100vw;
+            height: 100vh;
+        }
+
+        /* --- Layers --- */
+        #game-container {
+            position: relative;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* 1. Camera Feed (Background now) */
+        #webcam {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+            /* Mirror effect */
+            z-index: 0;
+            opacity: 0.3;
+            /* Dimmed to see game clearly */
+        }
+
+        /* 2. 3D Canvas (Game World) */
+        #canvas-3d {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+        }
+
+        /* 3. UI Overlay */
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 20;
+            pointer-events: none;
+            /* Let clicks pass through */
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 40px;
+        }
+
+        /* --- UI Components --- */
+        .hud-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            font-size: 1.5rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+        }
+
+        .score-box {
+            text-align: right;
+        }
+
+        .score-val {
+            font-size: 3rem;
+            color: var(--secondary);
+            text-shadow: 0 0 10px rgba(0, 255, 153, 0.5);
+        }
+
+        .lives-box {
+            display: flex;
+            gap: 10px;
+        }
+
+        .life-heart {
+            color: var(--primary);
+            font-size: 2rem;
+            filter: drop-shadow(0 0 5px rgba(255, 0, 85, 0.5));
+        }
+
+        /* Screens (Start / Game Over) */
+        .screen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.85);
+            backdrop-filter: blur(10px);
+            z-index: 50;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            pointer-events: auto;
+            transition: opacity 0.3s ease;
+        }
+
+        .screen.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        h1 {
+            font-size: 5rem;
+            line-height: 1;
+            margin-bottom: 20px;
+
+            background: linear-gradient(to right, var(--secondary), var(--accent));
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+            text-shadow: 0 0 30px rgba(0, 204, 255, 0.4);
+        }
+
+        p.sub {
+            font-size: 1.5rem;
+            max-width: 600px;
+            margin-bottom: 40px;
+            color: #ddd;
+        }
+
+        button.btn-primary {
+            background: var(--primary);
+            color: white;
+            border: none;
+            padding: 20px 60px;
+            font-size: 1.5rem;
+            font-weight: bold;
+            border-radius: 50px;
+            cursor: pointer;
+            box-shadow: 0 10px 30px rgba(255, 0, 85, 0.4);
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+
+        button.btn-primary:hover {
+            transform: scale(1.05);
+            box-shadow: 0 10px 40px rgba(255, 0, 85, 0.6);
+        }
+
+        button.btn-primary:active {
+            transform: scale(0.95);
+        }
+
+        /* Debug Canvas for MediaPipe */
+        /* Debug Canvas for MediaPipe */
+        #output_canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 5;
+            transform: scaleX(-1);
+            pointer-events: none;
+        }
+
+        /* Flash Overlay */
+        #flash-overlay {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            background: rgba(255, 0, 0, 0);
+            transition: background 0.1s;
+        }
+
+        .flash-effect {
+            background: rgba(255, 0, 0, 0.5) !important;
+        }
+
+        /* Level Up Overlay */
+        #level-overlay {
+            position: absolute;
+            top: 20%;
+            left: 0;
+            width: 100%;
+            text-align: center;
+            pointer-events: none;
+            opacity: 0;
+            transform: scale(0.5);
+            transition: all 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            z-index: 100;
+        }
+
+        #level-overlay.show {
+            opacity: 1;
+            transform: scale(1);
+        }
+
+        .level-text {
+            font-size: 6rem;
+            font-weight: 900;
+            color: #FFD700;
+            text-shadow: 0 0 20px rgba(255, 215, 0, 0.8);
+            margin-bottom: 10px;
+        }
+
+        .level-sub {
+            font-size: 2rem;
+            color: white;
+            text-transform: uppercase;
+        }
+
+        .loader {
+            border: 4px solid rgba(255, 255, 255, 0.1);
+            border-left-color: var(--secondary);
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+            margin-bottom: 20px;
+        }
+
+        @keyframes spin {
+            100% {
+                transform: rotate(360deg);
+            }
+        }
+    </style>
+
+    <!-- Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&display=swap" rel="stylesheet">
+
+    <!-- Import Maps for Modules -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+                "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/+esm"
+            }
+        }
+    </script>
+</head>
+
+<body>
+
+    <div id="game-container">
+        <video id="webcam" autoplay playsinline muted></video>
+        <canvas id="canvas-3d"></canvas>
+        <canvas id="output_canvas"></canvas> <!-- Hidden debug -->
+
+        <div id="ui-layer">
+            <div class="hud-top">
+                <div class="lives-box" id="lives-display">
+                    <span class="life-heart">❤️</span>
+                    <span class="life-heart">❤️</span>
+                    <span class="life-heart">❤️</span>
+                </div>
+                <div class="score-box">
+                    SCORE <div class="score-val" id="score-display">0</div>
+                </div>
+            </div>
+
+            <div id="flash-overlay"></div>
+
+            <!-- Level Up Popup -->
+            <div id="level-overlay">
+                <div class="level-text">LEVEL UP!</div>
+                <div class="level-sub" id="level-sub-text">New Gestures Unlocked</div>
+            </div>
+        </div>
+
+        <!-- Start Screen -->
+        <div id="start-screen" class="screen">
+            <h1>GESTURE RUNNER</h1>
+            <p class="sub">Infinite Runner Mode!<br>Make the gesture to break the walls.</p>
+            <div id="loading-spinner" class="loader"></div>
+            <button id="start-btn" class="btn-primary" style="display:none">START RUN</button>
+            <p id="status-msg" style="margin-top: 10px; font-size: 0.9rem; color: #888;">Initializing Vision AI...</p>
+        </div>
+
+        <!-- Game Over Screen -->
+        <div id="game-over-screen" class="screen hidden">
+            <h1>CRASHED!</h1>
+            <p class="sub">Final Score: <span id="final-score"
+                    style="color:var(--secondary); font-weight:bold;">0</span></p>
+            <button id="restart-btn" class="btn-primary">RRUN AGAIN</button>
+        </div>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { FilesetResolver, GestureRecognizer } from '@mediapipe/tasks-vision';
+
+        /* =========================================
+           GAME CONFIGURATION & STATE
+           ========================================= */
+        const CONFIG = {
+            spawnIntervalInitial: 2000,
+            minSpawnInterval: 600,
+            speedInitial: 0.3,
+            speedMax: 1.8,
+            wallSpawnZ: -60,
+            interactionZoneStart: 3,
+            interactionZoneEnd: 6,
+            maxLives: 3,
+
+            // Level Thresholds
+            level2Score: 10,
+            level3Score: 25
+        };
+
+        const STATE = {
+            isPlaying: false,
+            score: 0,
+            lives: 3,
+            level: 1,
+            speed: CONFIG.speedInitial,
+            lastSpawnTime: 0,
+            spawnInterval: CONFIG.spawnIntervalInitial,
+            currentGesture: null
+        };
+
+        const GESTURES = {
+            // Level 1: Basics
+            FIST: { icon: '✊', name: 'FIST', color: '#FFFF00', level: 1 },
+            OPEN_PALM: { icon: '🖐️', name: 'OPEN HAND', color: '#FF9900', level: 1 },
+
+            // Level 2: Thumbs & OK
+            THUMB_UP: { icon: '👍', name: 'THUMBS UP', color: '#00CCFF', level: 2 },
+            THUMB_DOWN: { icon: '👎', name: 'THUMBS DOWN', color: '#FF0055', level: 2 },
+            OK: { icon: '👌', name: 'OK', color: '#00FA9A', level: 2 },
+
+            // Level 3: Pointers & Love
+            PEACE: { icon: '✌️', name: 'PEACE', color: '#00FF99', level: 3 },
+            POINTING_UP: { icon: '☝️', name: 'POINT UP', color: '#AA00FF', level: 3 },
+            LOVE: { icon: '🤟', name: 'LOVE', color: '#FF69B4', level: 3 },
+            CALL_ME: { icon: '🤙', name: 'CALL ME', color: '#FFD700', level: 3 },
+
+            // Level 4: Advanced
+            PINCH: { icon: '🤌', name: 'PINCH', color: '#FF4500', level: 4 },
+            VULCAN: { icon: '🖖', name: 'VULCAN', color: '#20B2AA', level: 4 },
+            HEART: { icon: '🫶', name: 'HEART', color: '#FF1493', level: 4 }
+        };
+
+        // DOM Elements
+        const dom = {
+            webcam: document.getElementById('webcam'),
+            outputCanvas: document.getElementById('output_canvas'),
+            score: document.getElementById('score-display'),
+            lives: document.getElementById('lives-display'),
+            startScreen: document.getElementById('start-screen'),
+            goScreen: document.getElementById('game-over-screen'),
+            startBtn: document.getElementById('start-btn'),
+            restartBtn: document.getElementById('restart-btn'),
+            statusMsg: document.getElementById('status-msg'),
+            loader: document.getElementById('loading-spinner'),
+            finalScore: document.getElementById('final-score'),
+            finalScore: document.getElementById('final-score'),
+            flash: document.getElementById('flash-overlay'),
+            levelOverlay: document.getElementById('level-overlay'),
+            levelSub: document.getElementById('level-sub-text')
+        };
+
+        /* =========================================
+           SYSTEMS
+           ========================================= */
+
+        // 1. VISION SYSTEM (MediaPipe)
+        let gestureRecognizer;
+        let runningMode = "VIDEO";
+        let lastVideoTime = -1;
+        let cameraRunning = false;
+
+        async function initVision() {
+            try {
+                dom.statusMsg.innerText = "Loading Vision Engine (WASM)...";
+                const vision = await FilesetResolver.forVisionTasks(
+                    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.8/wasm"
+                );
+
+                dom.statusMsg.innerText = "Downloading Gesture Model (8MB)...";
+                gestureRecognizer = await GestureRecognizer.createFromOptions(vision, {
+                    baseOptions: {
+                        // Use CDN for reliability
+                        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
+                        delegate: "GPU"
+                    },
+                    runningMode: runningMode,
+                    numHands: 2 // Enable 2 hands for Heart gesture
+                });
+                console.log("Vision Initialized");
+                dom.statusMsg.innerText = "Camera Access Required";
+                dom.loader.style.display = "none";
+                dom.startBtn.style.display = "block";
+
+                dom.startBtn.addEventListener('click', startGame);
+                dom.restartBtn.addEventListener('click', resetGame);
+
+            } catch (e) {
+                console.error(e);
+                dom.statusMsg.innerText = "Error initializing AI: " + e.message;
+            }
+        }
+
+        async function startCamera() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                alert("Browser API navigator.mediaDevices.getUserMedia not available");
+                return;
+            }
+
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: 640, height: 480 }
+                });
+                dom.webcam.srcObject = stream;
+                await new Promise((resolve) => {
+                    dom.webcam.onloadedmetadata = () => {
+                        dom.webcam.play();
+                        resolve();
+                    };
+                });
+                cameraRunning = true;
+                predictWebcam();
+            } catch (e) {
+                console.error(e);
+                alert("Camera permission denied or error.");
+            }
+        }
+
+        async function predictWebcam() {
+            if (!cameraRunning) return;
+            requestAnimationFrame(predictWebcam);
+
+            let nowInMs = Date.now();
+            if (dom.webcam.currentTime !== lastVideoTime) {
+                lastVideoTime = dom.webcam.currentTime;
+
+                if (gestureRecognizer) {
+                    const results = gestureRecognizer.recognizeForVideo(dom.webcam, nowInMs);
+
+                    // Visualization
+                    drawLandmarks(results);
+
+                    if (STATE.isPlaying) {
+                        let detected = detectCustomGestures(results); // Custom Geometric Check
+
+                        // If no custom gesture, fall back to MediaPipe classification
+                        if (!detected && results.gestures.length > 0) {
+                            const top = results.gestures[0][0];
+                            // Lower threshold 0.3
+                            if (top.score > 0.3) detected = mapMediaPipeGesture(top.categoryName);
+                        }
+
+                        if (detected) STATE.currentGesture = detected;
+                        else STATE.currentGesture = null;
+                    }
+                }
+            }
+        }
+
+        // --- Custom Geometry Logic ---
+        function detectCustomGestures(results) {
+            const hands = results.landmarks;
+            const handedness = results.handedness;
+
+            if (!hands || hands.length === 0) return null;
+
+            // 1. Check for HEART (Needs 2 Hands)
+            if (hands.length === 2) {
+                const h1 = hands[0];
+                const h2 = hands[1];
+
+                // Index tips close?
+                const idxDist = dist(h1[8], h2[8]);
+                // Thumb tips close?
+                const thumbDist = dist(h1[4], h2[4]);
+
+                // If tips touch, it's a Heart 🫶
+                if (idxDist < 0.05 && thumbDist < 0.05) {
+                    return "HEART";
+                }
+            }
+
+            // 2. Single Hand Checks (Check primary hand)
+            const lm = hands[0];
+
+            // Helpers
+            const isFingerExt = (idx) => lm[idx].y < lm[idx - 2].y; // Simple vertical check
+            const thumbOpen = dist(lm[4], lm[17]) > 0.15;
+
+            // --- OK 👌 ---
+            // Thumb tip touches Index tip
+            if (dist(lm[4], lm[8]) < 0.05) {
+                // Other fingers extended
+                if (isFingerExt(12) && isFingerExt(16) && isFingerExt(20)) return "OK";
+            }
+
+            // --- PINCH 🤌 ---
+            // Thumb touching all/most tips
+            const dIdx = dist(lm[4], lm[8]);
+            const dMid = dist(lm[4], lm[12]);
+            const dRing = dist(lm[4], lm[16]);
+            if (dIdx < 0.06 && dMid < 0.06 && dRing < 0.06) return "PINCH";
+
+            // --- VULCAN 🖖 ---
+            // Index/Middle together, Ring/Pinky together, Gap between Middle/Ring
+            const d1 = dist(lm[8], lm[12]); // Idx-Mid
+            const d2 = dist(lm[16], lm[20]); // Ring-Pinky
+            const gap = dist(lm[12], lm[16]); // Mid-Ring
+            if (isFingerExt(8) && isFingerExt(12) && isFingerExt(16) && isFingerExt(20)) {
+                if (d1 < 0.05 && d2 < 0.05 && gap > 0.06) return "VULCAN";
+            }
+
+            // --- CALL ME 🤙 ---
+            // Thumb and Pinky Extended, others curled
+            if (!isFingerExt(8) && !isFingerExt(12) && !isFingerExt(16) && isFingerExt(20)) {
+                // Relaxed thumb check (lateral distance from pinky base)
+                if (dist(lm[4], lm[17]) > 0.1) return "CALL ME";
+            }
+
+            return null;
+        }
+
+        function mapMediaPipeGesture(category) {
+            switch (category) {
+                case "Victory": return "PEACE";
+                case "Thumb_Up": return "THUMBS UP";
+                case "Thumb_Down": return "THUMBS DOWN";
+                case "Closed_Fist": return "FIST";
+                case "Open_Palm": return "OPEN HAND";
+                case "Pointing_Up": return "POINT UP";
+                case "ILoveYou": return "LOVE";
+                default: return null;
+            }
+        }
+
+        function dist(p1, p2) {
+            return Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+        }
+
+        function handleInput(detected) {
+            switch (detected.categoryName) {
+                case "Victory": STATE.currentGesture = "PEACE"; break;
+                case "Thumb_Up": STATE.currentGesture = "THUMBS UP"; break;
+                case "Thumb_Down": STATE.currentGesture = "THUMBS DOWN"; break;
+                case "Closed_Fist": STATE.currentGesture = "FIST"; break;
+                case "Open_Palm": STATE.currentGesture = "OPEN HAND"; break;
+                case "Pointing_Up": STATE.currentGesture = "POINT UP"; break;
+                default: STATE.currentGesture = null;
+            }
+        }
+
+        function drawLandmarks(results) {
+            const canvas = dom.outputCanvas;
+            const ctx = canvas.getContext("2d");
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            if (results.landmarks) {
+                for (const landmarks of results.landmarks) {
+                    // Connections
+                    ctx.lineWidth = 4;
+                    ctx.strokeStyle = "#00FF99";
+
+                    // Helper to connect points
+                    const connect = (i, j) => {
+                        ctx.beginPath();
+                        ctx.moveTo(landmarks[i].x * canvas.width, landmarks[i].y * canvas.height);
+                        ctx.lineTo(landmarks[j].x * canvas.width, landmarks[j].y * canvas.height);
+                        ctx.stroke();
+                    };
+
+                    // Thumb
+                    connect(0, 1); connect(1, 2); connect(2, 3); connect(3, 4);
+                    // Index
+                    connect(0, 5); connect(5, 6); connect(6, 7); connect(7, 8);
+                    // Middle
+                    connect(0, 9); connect(9, 10); connect(10, 11); connect(11, 12);
+                    // Ring
+                    connect(0, 13); connect(13, 14); connect(14, 15); connect(15, 16);
+                    // Pinky
+                    connect(0, 17); connect(17, 18); connect(18, 19); connect(19, 20);
+                    // Palm
+                    connect(5, 9); connect(9, 13); connect(13, 17);
+
+                    // Points
+                    ctx.fillStyle = "#FF0055";
+                    for (const point of landmarks) {
+                        ctx.beginPath();
+                        ctx.arc(point.x * canvas.width, point.y * canvas.height, 6, 0, 2 * Math.PI);
+                        ctx.fill();
+                    }
+                }
+            }
+        }
+
+        // 2. RUNNER ENGINE (Three.js + Logic)
+        const scene = new THREE.Scene();
+        // Scene Fog for fading in walls
+        scene.fog = new THREE.Fog(0x0a0a0a, 20, 70);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('canvas-3d'), alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+        // Lights
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+        dirLight.position.set(0, 10, 5);
+        scene.add(dirLight);
+
+        // The Road
+        const roadGeo = new THREE.PlaneGeometry(12, 200);
+        const roadMat = new THREE.MeshPhongMaterial({
+            color: 0x222222,
+            side: THREE.DoubleSide,
+            shininess: 10
+        });
+        const road = new THREE.Mesh(roadGeo, roadMat);
+        road.rotation.x = -Math.PI / 2;
+        road.position.y = -2;
+        scene.add(road);
+
+        // Moving Stripes logic
+        const stripeGeo = new THREE.PlaneGeometry(0.5, 4);
+        const stripeMat = new THREE.MeshBasicMaterial({ color: 0xFFD700 });
+        const stripes = [];
+        for (let i = 0; i < 20; i++) {
+            const s = new THREE.Mesh(stripeGeo, stripeMat);
+            s.rotation.x = -Math.PI / 2;
+            s.position.y = -1.98;
+            s.position.z = -50 + (i * 10);
+            scene.add(s);
+            stripes.push(s);
+        }
+
+        camera.position.set(0, 3, 12);
+        camera.lookAt(0, 0, -20); // Look further down
+
+        // Wall Manager
+        const walls = [];
+
+        class Wall {
+            constructor(gestureKey) {
+                this.gestureData = GESTURES[gestureKey];
+                this.gestureKey = this.gestureData.name;
+
+                // Create Mesh
+                const geometry = new THREE.BoxGeometry(4, 4, 1);
+                const material = new THREE.MeshPhongMaterial({
+                    color: 0x555555,
+                });
+
+                // Emoji Texture
+                const canvas = document.createElement('canvas');
+                canvas.width = 512;
+                canvas.height = 512;
+                const ctx = canvas.getContext('2d');
+
+                // Background: Brick Pattern
+                ctx.fillStyle = "#444";
+                ctx.fillRect(0, 0, 512, 512);
+
+                // Draw Bricks
+                ctx.fillStyle = "#555";
+                for (let y = 0; y < 512; y += 64) {
+                    const offset = (y / 64) % 2 === 0 ? 0 : 32;
+                    for (let x = offset; x < 512; x += 70) {
+                        ctx.fillRect(x, y, 60, 50);
+                    }
+                }
+
+                // Draw The Hole (Circular Cutout)
+                ctx.globalCompositeOperation = 'destination-out';
+                ctx.beginPath();
+                ctx.arc(256, 256, 180, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Reset Comp Op
+                ctx.globalCompositeOperation = 'source-over';
+
+                // Draw a Ring to define the hole edge
+                ctx.beginPath();
+                ctx.arc(256, 256, 180, 0, Math.PI * 2);
+                ctx.lineWidth = 20;
+                ctx.strokeStyle = this.gestureData.color;
+                ctx.stroke();
+
+                // Draw Emoji centered
+                ctx.shadowColor = this.gestureData.color;
+                ctx.shadowBlur = 50;
+                ctx.fillStyle = "white";
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.font = "200px serif";
+                ctx.fillText(this.gestureData.icon, 256, 256);
+                ctx.shadowBlur = 0;
+
+                // Text Name below hole
+                ctx.fillStyle = this.gestureData.color;
+                ctx.font = "bold 60px Arial";
+                ctx.fillText(this.gestureData.name, 256, 480);
+
+
+
+                const tex = new THREE.CanvasTexture(canvas);
+                const faceMat = new THREE.MeshBasicMaterial({ map: tex, transparent: true });
+
+                // Multi-material: [Right, Left, Top, Bottom, Front, Back]
+                // We want Front (index 4) to have texture
+                this.mesh = new THREE.Mesh(geometry, [
+                    material, material, material, material, faceMat, material
+                ]);
+
+                this.mesh.position.set(0, 0, CONFIG.wallSpawnZ);
+                scene.add(this.mesh);
+
+                this.active = true;
+            }
+
+            move(speed) {
+                this.mesh.position.z += speed;
+            }
+
+            remove() {
+                scene.remove(this.mesh);
+                this.active = false;
+            }
+
+            breakWall() {
+                this.remove();
+                createParticles(this.mesh.position, this.gestureData.color);
+            }
+        }
+
+        // Particle System
+        const particles = [];
+        function createParticles(pos, color) {
+            const count = 30; // More particles
+            const geo = new THREE.BoxGeometry(0.3, 0.3, 0.3);
+            const mat = new THREE.MeshBasicMaterial({ color: color });
+
+            for (let i = 0; i < count; i++) {
+                const mesh = new THREE.Mesh(geo, mat);
+                mesh.position.copy(pos);
+
+                // Random spread
+                mesh.position.x += (Math.random() - 0.5) * 3;
+                mesh.position.y += (Math.random() - 0.5) * 3;
+                mesh.position.z += (Math.random() - 0.5) * 1;
+
+                const velocity = new THREE.Vector3(
+                    (Math.random() - 0.5) * 0.8,
+                    (Math.random() - 0.5) * 0.8,
+                    Math.random() * 0.8 // Move forward slightly
+                );
+
+                scene.add(mesh);
+                particles.push({ mesh, velocity, life: 1.0 });
+            }
+        }
+
+        function updateParticles() {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.mesh.position.add(p.velocity);
+                p.mesh.rotation.x += 0.1;
+                p.mesh.rotation.z += 0.1;
+                p.life -= 0.03;
+                p.mesh.scale.setScalar(p.life);
+
+                if (p.life <= 0) {
+                    scene.remove(p.mesh);
+                    particles.splice(i, 1);
+                }
+            }
+        }
+
+        // Game Loop Logic
+        function startGame() {
+            startCamera().then(() => {
+                dom.startScreen.classList.add('hidden');
+                dom.goScreen.classList.add('hidden');
+
+                STATE.score = 0;
+                STATE.lives = CONFIG.maxLives;
+                STATE.level = 1; // Reset Level
+                STATE.speed = CONFIG.speedInitial;
+                STATE.spawnInterval = CONFIG.spawnIntervalInitial;
+                STATE.isPlaying = true;
+                STATE.lastSpawnTime = Date.now();
+                STATE.currentGesture = null;
+
+                // Clear old walls
+                walls.forEach(w => w.remove());
+                walls.length = 0;
+
+                updateHUD();
+                animate();
+            });
+        }
+
+        function resetGame() {
+            startGame();
+        }
+
+        function spawnWall() {
+            // Unlocking Progression
+            const availableKeys = Object.keys(GESTURES).filter(key => GESTURES[key].level <= STATE.level);
+            const randomKey = availableKeys[Math.floor(Math.random() * availableKeys.length)];
+            walls.push(new Wall(randomKey));
+        }
+
+        function animate() {
+            if (!STATE.isPlaying) return;
+            requestAnimationFrame(animate);
+
+            const now = Date.now();
+
+            // Spawning
+            if (now - STATE.lastSpawnTime > STATE.spawnInterval) {
+                spawnWall();
+                STATE.lastSpawnTime = now;
+
+                // Scale difficulty
+                STATE.spawnInterval = Math.max(CONFIG.minSpawnInterval, STATE.spawnInterval * 0.98);
+                STATE.speed = Math.min(CONFIG.speedMax, STATE.speed * 1.005);
+            }
+
+            // Move Stripes (Fake Speed Effect)
+            stripes.forEach(s => {
+                s.position.z += STATE.speed;
+                if (s.position.z > 10) s.position.z -= 200; // Loop back
+            });
+
+            // Update Walls
+            for (let i = walls.length - 1; i >= 0; i--) {
+                const wall = walls[i];
+                wall.move(STATE.speed);
+
+                // Collision Logic
+                const z = wall.mesh.position.z;
+
+                // 1. Interaction Window (Start Checking)
+                if (z > CONFIG.interactionZoneStart && z < CONFIG.interactionZoneEnd) {
+                    if (wall.active) {
+                        // Check gesture match
+                        if (STATE.currentGesture === wall.gestureKey) {
+                            wall.breakWall();
+                            walls.splice(i, 1);
+                            onSuccess();
+                        }
+                    }
+                }
+                // 2. Passed Camera (Fail)
+                else if (z > CONFIG.interactionZoneEnd + 2) {
+                    if (wall.active) {
+                        wall.remove();
+                        walls.splice(i, 1);
+                        onFail();
+                    }
+                }
+            }
+
+            updateParticles();
+            renderer.render(scene, camera);
+        }
+
+        function onSuccess() {
+            STATE.score++;
+            playAudio('success');
+            checkLevelUp();
+            updateHUD();
+        }
+
+        function checkLevelUp() {
+            // Level up every 8 points (1-7=Lvl1, 8-15=Lvl2, etc.)
+            const newLevel = Math.floor(STATE.score / 8) + 1;
+
+            if (newLevel > STATE.level) {
+                STATE.level = newLevel;
+                showLevelUp();
+
+                // Speed Boost on Level Up
+                STATE.speed += 0.15;
+                STATE.spawnInterval = Math.max(500, STATE.spawnInterval * 0.9);
+            }
+        }
+
+        function showLevelUp() {
+            dom.levelSub.innerText = "Level " + STATE.level + " Reached!";
+            dom.levelOverlay.classList.add('show');
+            setTimeout(() => dom.levelOverlay.classList.remove('show'), 2000);
+            playAudio('levelup');
+        }
+
+        function onFail() {
+            STATE.lives--;
+            playAudio('fail');
+
+            // Shake
+            document.body.style.transform = "translateX(10px) rotate(1deg)";
+            setTimeout(() => document.body.style.transform = "translateX(-10px) rotate(-1deg)", 50);
+            setTimeout(() => document.body.style.transform = "translateX(0) rotate(0)", 100);
+
+            dom.flash.classList.add('flash-effect');
+            setTimeout(() => dom.flash.classList.remove('flash-effect'), 200);
+
+            updateHUD();
+            if (STATE.lives <= 0) {
+                gameOver();
+            }
+        }
+
+        function gameOver() {
+            STATE.isPlaying = false;
+            dom.finalScore.innerText = STATE.score;
+            dom.goScreen.classList.remove('hidden');
+        }
+
+        function updateHUD() {
+            dom.score.innerText = STATE.score;
+            let hearts = "";
+            for (let i = 0; i < STATE.lives; i++) hearts += "❤️";
+            dom.lives.innerHTML = hearts;
+        }
+
+        // Audio (Simple Synth)
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function playAudio(type) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            if (type === 'success') {
+                osc.frequency.setValueAtTime(400, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(1200, audioCtx.currentTime + 0.1);
+                gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'levelup') {
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(400, audioCtx.currentTime);
+                osc.frequency.setValueAtTime(600, audioCtx.currentTime + 0.1);
+                osc.frequency.setValueAtTime(800, audioCtx.currentTime + 0.2);
+                gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+                gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.6);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.6);
+            } else if (type === 'fail') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(100, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(50, audioCtx.currentTime + 0.2);
+                gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.2);
+            }
+        }
+
+        initVision(); animate();
+        // Start Render Loop immediately for visuals
+        animate();
+
+        // Handle Resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+    </script>
+</body>
+
+</html>

@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JellyVerse</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #ffffff;
+            /* Light pink background */
+            font-family: 'Inter', sans-serif;
+        }
+
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+        }
+
+        #ui-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 2;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+        }
+
+        #start-message {
+            background: rgba(255, 255, 255, 0.2);
+            backdrop-filter: blur(10px);
+            padding: 2rem 4rem;
+            border-radius: 20px;
+            border: 1px solid rgba(255, 255, 255, 0.5);
+            box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.15);
+            transition: opacity 0.5s ease;
+            pointer-events: auto;
+            cursor: pointer;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 3rem;
+            color: #ff4081;
+            text-shadow: 0 0 10px rgba(255, 64, 129, 0.3);
+            font-weight: 800;
+            letter-spacing: -1px;
+        }
+
+        p {
+            margin-top: 1rem;
+            font-size: 1.2rem;
+            color: #333;
+        }
+
+        .hidden {
+            opacity: 0;
+            pointer-events: none !important;
+        }
+
+        /* Video element visible for feedback */
+        .input_video {
+            display: block;
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 320px;
+            height: auto;
+            border-radius: 12px;
+            transform: scaleX(-1);
+            opacity: 0.8;
+            z-index: 10;
+            border: 2px solid rgba(255, 255, 255, 0.5);
+        }
+
+        #loading-text {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: #ff4081;
+            font-size: 1.2rem;
+            font-weight: bold;
+            z-index: 20;
+            background: rgba(255, 255, 255, 0.8);
+            padding: 0.5rem 1rem;
+            border-radius: 20px;
+            pointer-events: none;
+            display: none;
+        }
+    </style>
+    <!-- Import Maps -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+    <!-- MediaPipe Hands -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"
+        crossorigin="anonymous"></script>
+</head>
+
+<body>
+    <div id="canvas-container"></div>
+
+    <div id="ui-overlay">
+        <div id="start-message">
+            <h1>JellyVerse</h1>
+            <p>Allow camera access.<br>Squish me to start!</p>
+        </div>
+        <div id="loading-text">Starting Hand Tracking...</div>
+    </div>
+
+    <!-- Video Element for MediaPipe -->
+    <video class="input_video"></video>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- Configuration ---
+        const CONFIG = {
+            colors: {
+                bg: 0xffffff,
+                jellyBase: new THREE.Color(0xFF69B4), // Hot Pink
+                jellyHighlight: new THREE.Color(0x00FFFF) // Cyan
+            },
+            jellySize: 2.5,
+            subdivisions: 20, // Increased detail
+            springStrength: 0.1,
+            damping: 0.9,
+            interactionRadius: 0.8,
+            pokeForce: 1.5
+        };
+
+        // --- State ---
+        const state = {
+            isStarted: false,
+            hands: [],
+            smoothedHands: [], // For smoothing
+            dentSprings: [
+                { pos: 0, vel: 0, target: 0 },
+                { pos: 0, vel: 0, target: 0 }
+            ],
+            time: 0,
+            audioContext: null
+        };
+
+        // --- Setup Scene ---
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        // scene.background = new THREE.Color(CONFIG.colors.bg); // Use CSS bg for now for transparency testing if needed
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.z = 8;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        container.appendChild(renderer.domElement);
+
+        // --- Shaders ---
+        const vertexShader = `
+            uniform float uTime;
+            
+            // Interaction uniforms
+            uniform vec3 uDentPositions[2]; // Max 2 hands
+            uniform float uDentStrengths[2];
+            
+            // Ripple
+            uniform float uRippleStartTime;
+            uniform vec3 uRippleOrigin;
+            
+            varying vec3 vNormal;
+            varying vec3 vViewPosition;
+            varying vec2 vUv;
+            varying float vDisplacement;
+
+            // Simplex noise function (simplified)
+            vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+            vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+            vec4 permute(vec4 x) { return mod289(((x * 34.0) + 1.0) * x); }
+            vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+            float snoise(vec3 v) {
+                const vec2 C = vec2(1.0 / 6.0, 1.0 / 3.0);
+                const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+                vec3 i = floor(v + dot(v, C.yyy));
+                vec3 x0 = v - i + dot(i, C.xxx);
+                vec3 g = step(x0.yzx, x0.xyz);
+                vec3 l = 1.0 - g;
+                vec3 i1 = min(g.xyz, l.zxy);
+                vec3 i2 = max(g.xyz, l.zxy);
+                vec3 x1 = x0 - i1 + C.xxx;
+                vec3 x2 = x0 - i2 + C.yyy;
+                vec3 x3 = x0 - D.yyy;
+                i = mod289(i);
+                vec4 p = permute(permute(permute(i.z + vec4(0.0, i1.z, i2.z, 1.0)) + i.y + vec4(0.0, i1.y, i2.y, 1.0)) + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+                float n_ = 0.142857142857;
+                vec3 ns = n_ * D.wyz - D.xzx;
+                vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+                vec4 x_ = floor(j * ns.z);
+                vec4 y_ = floor(j - 7.0 * x_);
+                vec4 x = x_ * ns.x + ns.yyyy;
+                vec4 y = y_ * ns.x + ns.yyyy;
+                vec4 h = 1.0 - abs(x) - abs(y);
+                vec4 b0 = vec4(x.xy, y.xy);
+                vec4 b1 = vec4(x.zw, y.zw);
+                vec4 s0 = floor(b0) * 2.0 + 1.0;
+                vec4 s1 = floor(b1) * 2.0 + 1.0;
+                vec4 sh = -step(h, vec4(0.0));
+                vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;
+                vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
+                vec3 p0 = vec3(a0.xy, h.x);
+                vec3 p1 = vec3(a0.zw, h.y);
+                vec3 p2 = vec3(a1.xy, h.z);
+                vec3 p3 = vec3(a1.zw, h.w);
+                vec4 norm = taylorInvSqrt(vec4(dot(p0, p0), dot(p1, p1), dot(p2, p2), dot(p3, p3)));
+                p0 *= norm.x;
+                p1 *= norm.y;
+                p2 *= norm.z;
+                p3 *= norm.w;
+                vec4 m = max(0.6 - vec4(dot(x0, x0), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0.0);
+                m = m * m;
+                return 42.0 * dot(m * m, vec4(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3)));
+            }
+
+            void main() {
+                vUv = uv;
+                vNormal = normalize(normalMatrix * normal);
+                
+                // --- 1. World Space Conversion ---
+                // We need world space for interaction since the meshes will move
+                vec4 worldPositionStart = modelMatrix * vec4(position, 1.0);
+                vec3 worldPos = worldPositionStart.xyz;
+
+                // --- 2. Base Shape (Reverted to Sphere) ---
+                // Noise is applied in Local Space to stick to the object
+                float noise = snoise(position * 0.8 + uTime * 0.5) * 0.2;
+                
+                // --- 3. Interaction (in World Space) ---
+                float interactionDisp = 0.0;
+                for(int i = 0; i < 2; i++) {
+                     float dist = distance(worldPos, uDentPositions[i]);
+                     
+                     // Repulsor field or Attractor
+                     if(dist < 2.5) {
+                         // Smooth falloff
+                         float falloff = smoothstep(2.5, 0.0, dist);
+                         interactionDisp -= uDentStrengths[i] * falloff; 
+                     }
+                }
+                
+                // Ripple Effect
+                float rippleAge = uTime - uRippleStartTime;
+                if(rippleAge > 0.0 && rippleAge < 2.0) {
+                    float distToRipple = distance(worldPos, uRippleOrigin);
+                    float wave = sin(distToRipple * 5.0 - rippleAge * 15.0);
+                    float rippleStr = smoothstep(2.0, 0.0, rippleAge) * 0.5; // Fade out
+                    
+                    // Wave mask: only active in ring expanding
+                    float mask = smoothstep(1.0, 0.0, abs(distToRipple - rippleAge * 2.0));
+                    
+                    interactionDisp += wave * rippleStr * mask;
+                }
+
+                // Total displacement applied along Normal
+                vDisplacement = noise + interactionDisp;
+                vec3 newLocalPos = position + normal * vDisplacement;
+                
+                vec4 mvPosition = viewMatrix * modelMatrix * vec4(newLocalPos, 1.0);
+                gl_Position = projectionMatrix * mvPosition;
+                vViewPosition = -mvPosition.xyz;
+            }
+        `;
+
+        const fragmentShader = `
+            uniform vec3 uColorBase;
+            uniform vec3 uColorHighlight;
+            
+            varying vec3 vNormal;
+            varying vec3 vViewPosition;
+            varying float vDisplacement;
+
+            void main() {
+                vec3 normal = normalize(vNormal);
+                vec3 viewDir = normalize(vViewPosition);
+                
+                // Fresnel Effect
+                float fresnelTerm = dot(viewDir, normal);
+                fresnelTerm = clamp(1.0 - fresnelTerm, 0.0, 1.0);
+                fresnelTerm = pow(fresnelTerm, 3.0); // Sharpness
+
+                // Color mixing based on displacement and fresnel
+                vec3 color = mix(uColorBase, uColorHighlight, fresnelTerm + vDisplacement * 0.5);
+                
+                // Iridescence / Glow
+                color += vec3(0.1, 0.1, 0.2) * fresnelTerm * 2.0;
+
+                gl_FragColor = vec4(color, 0.85); // Semi-transparent
+            }
+        `;
+
+        // --- Scene Objects ---
+        // --- Scene Objects ---
+        let jellyMeshes = [];
+        let jellyUniforms;
+
+        function createJelly() {
+            const geometry = new THREE.IcosahedronGeometry(CONFIG.jellySize, CONFIG.subdivisions);
+
+            jellyUniforms = {
+                uTime: { value: 0 },
+                uColorBase: { value: CONFIG.colors.jellyBase },
+                uColorHighlight: { value: CONFIG.colors.jellyHighlight },
+                uDentPositions: { value: [new THREE.Vector3(100, 100, 100), new THREE.Vector3(100, 100, 100)] },
+                uDentStrengths: { value: [0.0, 0.0] },
+                uRippleStartTime: { value: -10.0 },
+                uRippleOrigin: { value: new THREE.Vector3(0, 0, 0) }
+            };
+
+            const material = new THREE.ShaderMaterial({
+                vertexShader: vertexShader,
+                fragmentShader: fragmentShader,
+                uniforms: jellyUniforms,
+                transparent: true,
+                side: THREE.DoubleSide
+            });
+
+            // Create TWO Jelly Meshes (Left and Right halves logic)
+            // Initially they are at the center
+            for (let i = 0; i < 2; i++) {
+                const mesh = new THREE.Mesh(geometry, material);
+                scene.add(mesh);
+                jellyMeshes.push({
+                    mesh: mesh,
+                    targetPos: new THREE.Vector3(0, 0, 0),
+                    velocity: new THREE.Vector3(0, 0, 0)
+                });
+            }
+        }
+
+        // --- Initialization ---
+        async function init() {
+            createJelly();
+
+            // Setup events
+            window.addEventListener('resize', onWindowResize);
+            document.getElementById('start-message').addEventListener('click', startExperience);
+
+            // Initial Render
+            animate();
+        }
+
+        function startExperience() {
+            if (state.isStarted) return;
+            state.isStarted = true;
+            document.getElementById('start-message').classList.add('hidden');
+            document.getElementById('loading-text').style.display = 'block';
+
+            // Initialize Audio
+            initAudio();
+
+            // Initialize Camera/MediaPipe
+            initMediaPipe();
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function initAudio() {
+            state.audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        }
+
+        function initMediaPipe() {
+            const videoElement = document.querySelector('.input_video');
+            const hands = new Hands({
+                locateFile: (file) => {
+                    return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+                }
+            });
+
+            hands.setOptions({
+                maxNumHands: 2,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+
+
+            hands.onResults(onHandsResults);
+
+            const cameraUtils = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({ image: videoElement });
+                },
+                width: 1280,
+                height: 720
+            });
+            cameraUtils.start();
+        }
+
+        function onHandsResults(results) {
+            // Process hand landmarks here
+            // We verify results to make sure tracking works
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                // console.log("Hands detected");
+                state.hands = results.multiHandLandmarks; // Store for physics loop
+                document.getElementById('loading-text').style.display = 'none';
+            } else {
+                state.hands = [];
+            }
+        }
+
+        // --- Interaction Logic ---
+        function getWorldPosition(landmark) {
+            // Convert normalized landmark (0-1) to NDC (-1 to 1)
+            // MediaPipe: x increases left-to-right, y increases top-to-bottom
+            // Three.js: x increases left-to-right, y increases bottom-to-top
+
+            const ndc = new THREE.Vector3(
+                (1.0 - landmark.x) * 2 - 1, // Flip X for mirror effect
+                -(landmark.y * 2 - 1),
+                0.5 // Arbitrary depth for unproject
+            );
+
+            // Unproject to Find Z=0 intersection
+            const raycaster = new THREE.Raycaster();
+            raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
+
+            const planeZ = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+            const target = new THREE.Vector3();
+            raycaster.ray.intersectPlane(planeZ, target);
+
+            if (target) {
+                return target;
+            }
+            return new THREE.Vector3(0, 0, 0);
+        }
+
+        // Smoothing helper
+        function smoothLandmarks(rawHands, smoothFactor = 0.2) {
+            if (!state.smoothedHands || state.smoothedHands.length !== rawHands.length) {
+                state.smoothedHands = JSON.parse(JSON.stringify(rawHands)); // Deep copy
+                return;
+            }
+
+            for (let h = 0; h < rawHands.length; h++) {
+                for (let l = 0; l < rawHands[h].length; l++) {
+                    const raw = rawHands[h][l];
+                    const smooth = state.smoothedHands[h][l];
+
+                    smooth.x += (raw.x - smooth.x) * smoothFactor;
+                    smooth.y += (raw.y - smooth.y) * smoothFactor;
+                    smooth.z += (raw.z - smooth.z) * smoothFactor;
+                }
+            }
+        }
+
+        // Velocity tracking for Slap
+        const previousPalmPositions = [new THREE.Vector3(), new THREE.Vector3()];
+
+        function updateInteractions() {
+
+            // 1. Hand Smoothing
+            if (state.hands && state.hands.length > 0) {
+                smoothLandmarks(state.hands, 0.15);
+            }
+
+            // 2. Logic for Splitting
+            let splitMode = false;
+            let hand0Pos = new THREE.Vector3(0, 0, 0);
+            let hand1Pos = new THREE.Vector3(0, 0, 0);
+
+            if (state.smoothedHands.length >= 2) {
+                const h0 = state.smoothedHands[0][9]; // Middle finger knuckle (approx palm center)
+                const h1 = state.smoothedHands[1][9];
+
+                hand0Pos = getWorldPosition(h0);
+                hand1Pos = getWorldPosition(h1);
+
+                if (hand0Pos.distanceTo(hand1Pos) > 3.0) {
+                    splitMode = true;
+                }
+            } else if (state.smoothedHands.length === 1) {
+                const h0 = state.smoothedHands[0][9];
+                hand0Pos = getWorldPosition(h0);
+                hand1Pos = hand0Pos; // Both go to same hand
+            }
+
+            // Update Mesh Targets
+            if (splitMode) {
+                jellyMeshes[0].targetPos.copy(hand0Pos);
+                jellyMeshes[1].targetPos.copy(hand1Pos);
+            } else {
+                if (state.smoothedHands.length > 0) {
+                    const center = hand0Pos.clone().add(hand1Pos).multiplyScalar(0.5);
+                    jellyMeshes[0].targetPos.copy(center);
+                    jellyMeshes[1].targetPos.copy(center);
+                } else {
+                    jellyMeshes[0].targetPos.set(0, 0, 0);
+                    jellyMeshes[1].targetPos.set(0, 0, 0);
+                }
+            }
+
+            // Physics Update for Meshes (Spring/Damp)
+            jellyMeshes.forEach(j => {
+                const force = j.targetPos.clone().sub(j.mesh.position).multiplyScalar(0.05); // Stiff spring
+                j.velocity.add(force);
+                j.velocity.multiplyScalar(0.85); // Damping
+                j.mesh.position.add(j.velocity);
+            });
+
+            // 3. Interactions
+            const dentPositions = [];
+
+            // Reset spring targets
+            if (!state.hands || state.hands.length === 0) {
+                state.dentSprings.forEach(spring => spring.target = 0);
+            }
+
+            if (state.smoothedHands.length > 0) {
+
+                state.smoothedHands.forEach((handLandmarks, index) => {
+                    if (index > 1) return;
+
+                    const indexTip = handLandmarks[8];
+                    const thumbTip = handLandmarks[4];
+                    const indexPos = getWorldPosition(indexTip);
+                    const thumbPos = getWorldPosition(thumbTip);
+
+                    // --- Grab Detection ---
+                    const pinchDist = indexPos.distanceTo(thumbPos);
+                    const isPinching = pinchDist < 0.5;
+
+                    // --- Poke Targets (Closest Mesh) ---
+                    let minDist = 999;
+
+                    jellyMeshes.forEach(jm => {
+                        const d = jm.mesh.position.distanceTo(indexPos);
+                        if (d < minDist) {
+                            minDist = d;
+                        }
+                    });
+
+                    const distToCenter = minDist;
+                    const surfaceDist = Math.abs(distToCenter - CONFIG.jellySize);
+
+                    let targetStrength = 0;
+
+                    if (isPinching) {
+                        if (distToCenter < CONFIG.jellySize + 3.0) {
+                            targetStrength = -3.0; // Pull
+                        }
+                    } else {
+                        if (distToCenter < CONFIG.jellySize + 1.0 && distToCenter > CONFIG.jellySize - 1.5) {
+                            targetStrength = CONFIG.pokeForce * (1.0 - Math.min(surfaceDist, 1.0));
+                            if (state.audioContext && targetStrength > 0.8 && state.dentSprings[index].vel > 0.1 && Math.random() < 0.1) {
+                                playSquish();
+                            }
+                        }
+                    }
+
+                    dentPositions.push(indexPos);
+                    state.dentSprings[index].target = targetStrength;
+                });
+            }
+
+            // Fill positions
+            while (dentPositions.length < 2) {
+                dentPositions.push(new THREE.Vector3(100, 100, 100));
+            }
+
+            if (jellyUniforms) {
+                jellyUniforms.uDentPositions.value = dentPositions;
+            }
+
+            // Spring Physics Update for Dents
+            const k = 0.1;
+            const d = 0.85;
+            const currentStrengths = [];
+
+            for (let i = 0; i < 2; i++) {
+                const spring = state.dentSprings[i];
+                const force = (spring.target - spring.pos) * k;
+                spring.vel += force;
+                spring.vel *= d;
+                spring.pos += spring.vel;
+                currentStrengths.push(spring.pos);
+            }
+
+            if (jellyUniforms) {
+                jellyUniforms.uDentStrengths.value = currentStrengths;
+            }
+        }
+
+        // --- Audio ---
+        function playSquish() {
+            if (!state.audioContext) return;
+            const osc = state.audioContext.createOscillator();
+            const gain = state.audioContext.createGain();
+
+            osc.connect(gain);
+            gain.connect(state.audioContext.destination);
+
+            osc.frequency.setValueAtTime(200 + Math.random() * 200, state.audioContext.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(50, state.audioContext.currentTime + 0.3);
+
+            gain.gain.setValueAtTime(0.3, state.audioContext.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, state.audioContext.currentTime + 0.2);
+
+            osc.start();
+            osc.stop(state.audioContext.currentTime + 0.3);
+        }
+
+        function playBloop() {
+            if (!state.audioContext) return;
+            const osc = state.audioContext.createOscillator();
+            const gain = state.audioContext.createGain();
+
+            osc.connect(gain);
+            gain.connect(state.audioContext.destination);
+
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(100, state.audioContext.currentTime);
+            osc.frequency.linearRampToValueAtTime(300, state.audioContext.currentTime + 0.1);
+            osc.frequency.linearRampToValueAtTime(50, state.audioContext.currentTime + 0.5);
+
+            gain.gain.setValueAtTime(0.5, state.audioContext.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, state.audioContext.currentTime + 0.5);
+
+            osc.start();
+            osc.stop(state.audioContext.currentTime + 0.5);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            state.time += 0.01;
+
+            if (jellyUniforms) {
+                jellyUniforms.uTime.value = state.time;
+            }
+
+            updateInteractions();
+
+            renderer.render(scene, camera);
+        }
+
+        init();
+    </script>
+</body>
+
+</html>

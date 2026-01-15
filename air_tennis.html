@@ -1,0 +1,882 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Air Tennis - Webcam Sports Game</title>
+    <!-- Styles -->
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #1a1a1a;
+            font-family: 'Inter', sans-serif;
+            user-select: none;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        /* The 3D Canvas */
+        #c {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        /* Webcam Input (Hidden but processed) */
+        #input_video {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 320px;
+            height: 240px;
+            display: none;
+            /* Hidden, we visualize via Three.js or canvas if needed */
+            transform: scaleX(-1);
+            /* Mirror for natural feel */
+        }
+
+        /* Debug/Preview Canvas (Optional, top right) */
+        #debug_canvas {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            width: 160px;
+            /* Small preview */
+            height: 120px;
+            border: 2px solid rgba(255, 255, 255, 0.2);
+            border-radius: 8px;
+            background: #000;
+            z-index: 10;
+            transform: scaleX(-1);
+            opacity: 0.8;
+        }
+
+        /* UI Overlays */
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            /* Let clicks pass through to start button if needed */
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 20px;
+            box-sizing: border-box;
+            z-index: 20;
+        }
+
+        .hud-top {
+            display: flex;
+            justify-content: space-between;
+            font-size: 24px;
+            color: white;
+            font-weight: bold;
+            text-shadow: 0 2px 4px rgba(0, 0, 0, 0.5);
+        }
+
+        .center-message {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            color: white;
+            pointer-events: auto;
+        }
+
+        h1 {
+            font-size: 64px;
+            margin: 0 0 20px 0;
+            text-transform: uppercase;
+            letter-spacing: 4px;
+            color: white;
+            text-shadow: 0 0 10px rgba(255, 255, 255, 0.5);
+        }
+
+        p {
+            font-size: 24px;
+            margin-bottom: 30px;
+            color: #ddd;
+        }
+
+        button {
+            background: linear-gradient(to right, #ff416c, #ff4b2b);
+            border: none;
+            padding: 15px 40px;
+            color: white;
+            font-size: 24px;
+            font-weight: bold;
+            border-radius: 50px;
+            cursor: pointer;
+            box-shadow: 0 10px 20px rgba(0, 0, 0, 0.3);
+            transition: transform 0.2s, box-shadow 0.2s;
+            pointer-events: auto;
+        }
+
+        button:hover {
+            transform: scale(1.05);
+            box-shadow: 0 15px 30px rgba(0, 0, 0, 0.4);
+        }
+
+        button:active {
+            transform: scale(0.98);
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        #speed-indicator {
+            position: absolute;
+            top: 100px;
+            right: 20px;
+            color: #ff416c;
+            font-size: 32px;
+            font-weight: bold;
+            opacity: 0;
+            transition: opacity 0.5s;
+        }
+    </style>
+
+    <!-- Import Map for Three.js -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <!-- MediaPipe Dependencies -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"
+        crossorigin="anonymous"></script>
+</head>
+
+<body>
+    <div id="game-container">
+        <video id="input_video"></video>
+        <canvas id="c"></canvas>
+        <canvas id="debug_canvas" width="640" height="480"></canvas>
+
+        <div id="ui-layer">
+            <div class="hud-top">
+                <div id="score-board">Player: 0 | Opponent: 0</div>
+                <div id="rally-counter">Rally: 0</div>
+            </div>
+
+            <div id="speed-indicator">SPEED UP!</div>
+
+            <div id="start-screen" class="center-message">
+                <h1>Air Tennis</h1>
+                <p>Stand back and swing your arm to play!</p>
+                <button id="start-btn">START GAME</button>
+            </div>
+
+            <div id="game-over-screen" class="center-message hidden">
+                <h1 id="game-over-title">Game Over</h1>
+                <p id="final-score">Score: 0</p>
+                <button id="restart-btn">PLAY AGAIN</button>
+            </div>
+
+            <div id="loading-overlay" class="center-message hidden">
+                <p>Loading Camera & AI...</p>
+            </div>
+        </div>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        // We will verify the load here
+        console.log("Three.js loaded:", THREE.REVISION);
+
+        // Application State
+        const STATE = {
+            LOADING: 'loading',
+            MENU: 'menu',
+            PLAYING: 'playing',
+            GAME_OVER: 'game_over'
+        };
+
+        let currentState = STATE.MENU;
+
+        // DOM Elements
+        const startScreen = document.getElementById('start-screen');
+        const gameOverScreen = document.getElementById('game-over-screen');
+        const loadingOverlay = document.getElementById('loading-overlay');
+        const scoreBoard = document.getElementById('score-board');
+        const rallyCounter = document.getElementById('rally-counter');
+        const speedIndicator = document.getElementById('speed-indicator');
+        const startBtn = document.getElementById('start-btn');
+        const restartBtn = document.getElementById('restart-btn');
+        const canvas = document.getElementById('c');
+        const videoElement = document.getElementById('input_video');
+        const debugCanvas = document.getElementById('debug_canvas');
+        const debugCtx = debugCanvas.getContext('2d');
+
+        // Basic Three.js Setup
+        let camera, scene, renderer;
+        let ballMesh, courtMesh, opponentMesh;
+        let playerHandMesh; // New: Visual representation of player's hand
+        let netMesh;
+        let ballShadowMesh; // New
+        let particleSystem; // New
+
+        // Trail system
+        let trailPositions = [];
+        const MAX_TRAIL = 20;
+        let trailLine;
+
+        // Audio Context
+        let audioCtx;
+
+        // Game Physics State
+        const gameData = {
+            ball: {
+                pos: new THREE.Vector3(0, 1, -8),
+                vel: new THREE.Vector3(0, 0, 0),
+                radius: 0.35, // Match bigger visual
+                active: false
+            },
+            player: {
+                armPos: new THREE.Vector3(0, 1, 1.5), // Visual default in front of camera
+                prevArmPos: new THREE.Vector3(0, 1, 1.5),
+                velocity: new THREE.Vector3(),
+                isSwinging: false,
+                handRadius: 1.2 // GIANT HITBOX (Easy Mode)
+            },
+            score: {
+                player: 0,
+                opponent: 0,
+                rally: 0
+            },
+            params: {
+                baseSpeed: 7, // SLOWER (Easy Mode)
+                speedMultiplier: 1.0,
+                gravity: 6.0, // FLOATIER (Easy Mode)
+                difficultyLevel: 0
+            },
+            effects: {
+                shake: 0,
+                particles: []
+            }
+        };
+
+        // AI/Vision State
+        let poseDetector;
+        let cameraFeed;
+
+        // Event Listeners
+        startBtn.addEventListener('click', reqPermissionAndStart);
+        restartBtn.addEventListener('click', resetGame);
+
+        async function init() {
+            console.log("Initializing Air Tennis...");
+
+            // 1. Setup Three.js
+            setupScene();
+
+            // 2. Setup Resize Handler
+            window.addEventListener('resize', onWindowResize, false);
+
+            // 3. Initialize MediaPipe
+            await setupMediaPipe();
+
+            // 4. Render Loop
+            animate();
+        }
+
+        function initAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+        }
+
+        function playSound(type) {
+            if (!audioCtx) return;
+
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            const now = audioCtx.currentTime;
+
+            if (type === 'hit') {
+                // Whoosh/Pop
+                osc.frequency.setValueAtTime(400, now);
+                osc.frequency.exponentialRampToValueAtTime(800, now + 0.1);
+                gain.gain.setValueAtTime(0.5, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+                osc.start(now);
+                osc.stop(now + 0.15);
+            } else if (type === 'bounce') {
+                // Low blip
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(200, now);
+                gain.gain.setValueAtTime(0.3, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                osc.start(now);
+                osc.stop(now + 0.1);
+            } else if (type === 'score') {
+                // High ping
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(800, now);
+                osc.frequency.exponentialRampToValueAtTime(1200, now + 0.2);
+                gain.gain.setValueAtTime(0.2, now);
+                gain.gain.linearRampToValueAtTime(0, now + 0.5);
+                osc.start(now);
+                osc.stop(now + 0.5);
+            } else if (type === 'loss') {
+                // Low thud
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(150, now);
+                osc.frequency.linearRampToValueAtTime(50, now + 0.3);
+                gain.gain.setValueAtTime(0.3, now);
+                gain.gain.linearRampToValueAtTime(0, now + 0.3);
+                osc.start(now);
+                osc.stop(now + 0.3);
+            }
+        }
+
+        function setupScene() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x202020);
+            scene.fog = new THREE.Fog(0x202020, 10, 40);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(0, 2.5, 4);
+            camera.lookAt(0, 0, -8);
+
+            renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+
+            // Lights
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+            dirLight.position.set(5, 10, 5);
+            dirLight.castShadow = true;
+
+            // Light shadow properties
+            dirLight.shadow.mapSize.width = 1024;
+            dirLight.shadow.mapSize.height = 1024;
+            dirLight.shadow.camera.near = 0.5;
+            dirLight.shadow.camera.far = 50;
+
+            scene.add(dirLight);
+
+            // --- Game Objects ---
+
+            // 1. Court
+            const courtGeo = new THREE.PlaneGeometry(10, 24);
+            const courtMat = new THREE.MeshStandardMaterial({
+                color: 0x3a6ea5,
+                roughness: 0.4,
+                metalness: 0.1
+            });
+            courtMesh = new THREE.Mesh(courtGeo, courtMat);
+            courtMesh.rotation.x = -Math.PI / 2;
+            courtMesh.position.z = -7;
+            courtMesh.receiveShadow = true;
+            scene.add(courtMesh);
+
+            // Lines...
+            const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+            const centerLine = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 24), lineMat);
+            centerLine.rotation.x = -Math.PI / 2;
+            centerLine.position.z = -7;
+            centerLine.position.y = 0.01;
+            scene.add(centerLine);
+
+            const baseLineFar = new THREE.Mesh(new THREE.PlaneGeometry(10, 0.1), lineMat);
+            baseLineFar.rotation.x = -Math.PI / 2;
+            baseLineFar.position.z = -19;
+            baseLineFar.position.y = 0.01;
+            scene.add(baseLineFar);
+
+            const baseLineNear = new THREE.Mesh(new THREE.PlaneGeometry(10, 0.1), lineMat);
+            baseLineNear.rotation.x = -Math.PI / 2;
+            baseLineNear.position.z = 5;
+            baseLineNear.position.y = 0.01;
+            scene.add(baseLineNear);
+
+            // Net
+            const netGeo = new THREE.BoxGeometry(10, 1, 0.1);
+            const netMat = new THREE.MeshStandardMaterial({ color: 0xdddddd, transparent: true, opacity: 0.8 });
+            netMesh = new THREE.Mesh(netGeo, netMat);
+            netMesh.position.set(0, 0.5, -7);
+            netMesh.castShadow = true;
+            scene.add(netMesh);
+
+            // 2. Ball
+            const ballGeo = new THREE.SphereGeometry(0.35, 32, 32); // Bigger ball
+            const ballMat = new THREE.MeshStandardMaterial({ color: 0xffff00, emissive: 0x444400 });
+            ballMesh = new THREE.Mesh(ballGeo, ballMat);
+            ballMesh.castShadow = true;
+            ballMesh.position.copy(gameData.ball.pos);
+            scene.add(ballMesh);
+
+            // Ball Trail
+            const trailGeo = new THREE.BufferGeometry();
+            const positions = new Float32Array(MAX_TRAIL * 3);
+            trailGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            const trailMat = new THREE.LineBasicMaterial({
+                color: 0xffff00,
+                transparent: true,
+                opacity: 0.5
+            });
+            trailLine = new THREE.Line(trailGeo, trailMat);
+            scene.add(trailLine);
+
+            // Ball Shadow (New)
+            const shadowGeo = new THREE.CircleGeometry(0.3, 32);
+            const shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.5 });
+            ballShadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+            ballShadowMesh.rotation.x = -Math.PI / 2;
+            ballShadowMesh.position.y = 0.02;
+            scene.add(ballShadowMesh);
+
+            // Particle System (Buffer)
+            const particleGeo = new THREE.BufferGeometry();
+            const particleCount = 100;
+            const pPos = new Float32Array(particleCount * 3);
+            particleGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+            const particleMat = new THREE.PointsMaterial({
+                color: 0xffaa00,
+                size: 0.1,
+                transparent: true,
+                opacity: 0.8
+            });
+            particleSystem = new THREE.Points(particleGeo, particleMat);
+            // Hide initially
+            particleSystem.position.y = -100;
+            scene.add(particleSystem);
+
+            // 3. Opponent Wall
+            const wallGeo = new THREE.BoxGeometry(4, 1.5, 0.2);
+            const wallMat = new THREE.MeshStandardMaterial({ color: 0xff416c });
+            opponentMesh = new THREE.Mesh(wallGeo, wallMat);
+            opponentMesh.position.set(0, 1, -18);
+            opponentMesh.castShadow = true;
+            scene.add(opponentMesh);
+
+            // 4. Player Racket
+            playerHandMesh = createRacket();
+            scene.add(playerHandMesh);
+        }
+
+        function createRacket() {
+            const racketGroup = new THREE.Group();
+
+            // 1. Handle
+            const handleGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.6, 8);
+            const handleMat = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.5 });
+            const handle = new THREE.Mesh(handleGeo, handleMat);
+            handle.position.y = -0.4; // Offset so we hold the handle
+            handle.castShadow = true;
+            racketGroup.add(handle);
+
+            // 2. Rim
+            const rimGeo = new THREE.TorusGeometry(0.35, 0.04, 8, 32);
+            const rimMat = new THREE.MeshStandardMaterial({ color: 0x00ffcc, emissive: 0x004433 });
+            const rim = new THREE.Mesh(rimGeo, rimMat);
+            rim.position.y = 0.2; // Above handle
+            rim.castShadow = true;
+            racketGroup.add(rim);
+
+            // 3. Strings (Glowy Center)
+            const stringsGeo = new THREE.CircleGeometry(0.32, 32);
+            const stringsMat = new THREE.MeshBasicMaterial({
+                color: 0x00ffff,
+                transparent: true,
+                opacity: 0.15,
+                side: THREE.DoubleSide
+            });
+            const strings = new THREE.Mesh(stringsGeo, stringsMat);
+            strings.position.y = 0.2;
+            racketGroup.add(strings);
+
+            // Add simple grid texture or wireframe hint if possible (using second mesh for wireframe)
+            const wireGeo = new THREE.CircleGeometry(0.32, 16);
+            const wireMat = new THREE.MeshBasicMaterial({
+                color: 0xffffff,
+                wireframe: true,
+                transparent: true,
+                opacity: 0.1
+            });
+            const wires = new THREE.Mesh(wireGeo, wireMat);
+            wires.position.y = 0.2;
+            racketGroup.add(wires);
+
+            return racketGroup;
+        }
+
+        async function setupMediaPipe() {
+            poseDetector = new Pose({
+                locateFile: (file) => {
+                    return `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`;
+                }
+            });
+
+            poseDetector.setOptions({
+                modelComplexity: 1,
+                smoothLandmarks: true,
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+            poseDetector.onResults(onPoseResults);
+        }
+
+        function onPoseResults(results) {
+            debugCtx.save();
+            debugCtx.clearRect(0, 0, debugCanvas.width, debugCanvas.height);
+            debugCtx.drawImage(results.image, 0, 0, debugCanvas.width, debugCanvas.height);
+
+            if (results.poseLandmarks) {
+                drawConnectors(debugCtx, results.poseLandmarks, POSE_CONNECTIONS,
+                    { color: '#00FF00', lineWidth: 2 });
+                drawLandmarks(debugCtx, results.poseLandmarks,
+                    { color: '#FF0000', lineWidth: 1 });
+
+                processGameInput(results.poseLandmarks);
+            }
+            debugCtx.restore();
+        }
+
+        function processGameInput(landmarks) {
+            if (currentState !== STATE.PLAYING) return;
+
+            // Use Right Wrist (16)
+            const wrist = landmarks[16];
+
+            // Racket Tracking Logic
+            if (wrist && wrist.visibility > 0.5) {
+                // Tracking Found
+
+                // MAPPING TUNING (Easy Mode - Wider Reach)
+                // X: [0, 1] -> [-5, 5] (Inverted)
+                // Y: [0, 1] -> [3, 0]
+                const targetX = (wrist.x - 0.5) * -14; // Even wider reach for easy mode
+                const targetY = (1 - wrist.y) * 5;     // Higher reach
+
+                // Z depth: Forward to 1.5 for better visibility
+                const targetZ = 1.5;
+
+                // Clamp to ensure racket never leaves screen view
+                const safeX = Math.max(-5, Math.min(5, targetX));
+                const safeY = Math.max(0.5, Math.min(4, targetY));
+
+                // Update History for Velocity
+                gameData.player.prevArmPos.copy(gameData.player.armPos);
+
+                // Smoothing (Responsive)
+                gameData.player.armPos.lerp(new THREE.Vector3(safeX, safeY, targetZ), 0.6);
+
+                // Undim racket
+                playerHandMesh.visible = true;
+                playerHandMesh.traverse((child) => {
+                    if (child.material) child.material.opacity = 1.0;
+                });
+
+                // Calculate Velocity
+                gameData.player.velocity.subVectors(gameData.player.armPos, gameData.player.prevArmPos);
+            } else {
+                // Tracking LOST: Keep racket at last known position but dim it
+                playerHandMesh.traverse((child) => {
+                    if (child.material) child.material.opacity = 0.3; // Dimmed
+                });
+                // Zero velocity so we don't accidentally hit the ball while lost
+                gameData.player.velocity.set(0, 0, 0);
+            }
+
+            // Visualize
+            if (playerHandMesh) {
+                playerHandMesh.position.copy(gameData.player.armPos);
+            }
+        }
+
+        function reqPermissionAndStart() {
+            initAudio(); // Start audio context on user gesture
+            if (!cameraFeed) {
+                loadingOverlay.classList.remove('hidden');
+                startScreen.classList.add('hidden');
+
+                cameraFeed = new Camera(videoElement, {
+                    onFrame: async () => {
+                        await poseDetector.send({ image: videoElement });
+                    },
+                    width: 640,
+                    height: 480
+                });
+
+                cameraFeed.start()
+                    .then(() => {
+                        loadingOverlay.classList.add('hidden');
+                        currentState = STATE.PLAYING;
+                        startGameLoop();
+                    })
+                    .catch(err => {
+                        console.error(err);
+                        alert("Camera error: " + err);
+                        loadingOverlay.classList.add('hidden');
+                        startScreen.classList.remove('hidden');
+                    });
+            } else {
+                currentState = STATE.PLAYING;
+                startScreen.classList.add('hidden');
+                startGameLoop();
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function startGameLoop() {
+            gameData.score.player = 0;
+            gameData.score.opponent = 0;
+            gameData.score.rally = 0;
+            gameData.params.speedMultiplier = 1.0;
+            updateUI();
+            startRally(true);
+        }
+
+        function startRally(playerServe) {
+            gameData.ball.active = true;
+            gameData.ball.pos.set(0, 2, -16); // Start at opponent
+            gameData.ball.vel.set(0, 3, 10 + (gameData.params.speedMultiplier * 2)); // Dynamic serve speed
+
+            // Clear trails
+            trailPositions = [];
+        }
+
+        function updatePhysics() {
+            if (currentState !== STATE.PLAYING || !gameData.ball.active) return;
+
+            const dt = 0.016;
+
+            // 1. Gravity and Movement
+            gameData.ball.vel.y -= gameData.params.gravity * dt;
+            gameData.ball.pos.addScaledVector(gameData.ball.vel, dt);
+
+            // Update Trail
+            updateTrail();
+
+            // Update Shadow
+            if (ballShadowMesh) {
+                ballShadowMesh.position.set(gameData.ball.pos.x, 0.02, gameData.ball.pos.z);
+                // Scale shadow based on height
+                const scale = 1 - Math.min(gameData.ball.pos.y * 0.2, 0.5);
+                ballShadowMesh.scale.set(scale, scale, scale);
+            }
+
+            // Update Particles
+            updateParticles(dt);
+
+            // Update Screen Shake
+            if (gameData.effects.shake > 0) {
+                gameData.effects.shake -= dt * 2;
+                if (gameData.effects.shake < 0) gameData.effects.shake = 0;
+
+                camera.position.x = (Math.random() - 0.5) * gameData.effects.shake;
+                camera.position.y = 2.5 + (Math.random() - 0.5) * gameData.effects.shake;
+                camera.position.z = 4 + (Math.random() - 0.5) * gameData.effects.shake;
+            } else {
+                // Reset smoothly
+                camera.position.lerp(new THREE.Vector3(0, 2.5, 4), 0.1);
+            }
+
+            // 2. Floor Bounce
+            if (gameData.ball.pos.y < gameData.ball.radius) {
+                gameData.ball.pos.y = gameData.ball.radius;
+                gameData.ball.vel.y *= -0.85; // Bounciness
+                playSound('bounce');
+            }
+
+            // 3. Player Hit Detection
+            // Check if ball is close to player hand (Z-axis mainly, but also X/Y)
+            // Only if ball is moving TOWARDS player (vel.z > 0)
+            if (gameData.ball.vel.z > 0 && gameData.ball.pos.z > 2 && gameData.ball.pos.z < 6) {
+                const dist = gameData.ball.pos.distanceTo(gameData.player.armPos);
+
+                // "Hit" Zone
+                if (dist < (gameData.ball.radius + gameData.player.handRadius)) {
+                    // Determine Hit Quality
+                    const swingPower = gameData.player.velocity.length(); // Not used really yet, but could scale power
+
+                    // REFLECT!
+                    gameData.ball.vel.z *= -1; // Send back
+
+                    // Add velocity based on hit location relative to hand center (Direction control)
+                    const hitOffsetX = gameData.ball.pos.x - gameData.player.armPos.x;
+                    gameData.ball.vel.x += hitOffsetX * 5;
+
+                    // Ensure it goes up a bit
+                    gameData.ball.vel.y = Math.abs(gameData.ball.vel.y) + 4;
+
+                    // Speed up slightly based on difficulty
+                    const speedUp = 1.05 + (gameData.params.speedMultiplier * 0.01);
+                    gameData.ball.vel.multiplyScalar(speedUp);
+
+                    gameData.score.rally++;
+
+                    // FX
+                    triggerHitFX(gameData.ball.pos);
+
+                    // Increase base speed multiplier every 3 rally points
+                    if (gameData.score.rally % 3 === 0) {
+                        gameData.params.speedMultiplier += 0.2;
+                        showSpeedUp();
+                    }
+
+                    updateUI();
+                    playSound('hit');
+
+                    // Visual Hit Flash
+                    const flash = new THREE.PointLight(0xffaa00, 2, 10);
+                    flash.position.copy(gameData.ball.pos);
+                    scene.add(flash);
+                    setTimeout(() => scene.remove(flash), 100);
+                }
+            }
+
+            // 4. Opponent AI (Simple Wall/Return)
+            if (gameData.ball.pos.z < -18) {
+                if (Math.abs(gameData.ball.pos.x) < 4 && gameData.ball.pos.y < 4) {
+                    // Opponent Valid Return
+                    gameData.ball.vel.z *= -1;
+
+                    // Aim at player roughly
+                    const targetX = gameData.player.armPos.x * 0.5 + (Math.random() - 0.5) * 2;
+                    const dirX = targetX - gameData.ball.pos.x;
+                    gameData.ball.vel.x = dirX * 0.5; // Steer
+
+                    gameData.ball.vel.y = 5; // Pop up
+
+                    // Apply difficulty speed scaling for opponent return
+                    gameData.ball.vel.z *= (1 + (gameData.params.speedMultiplier * 0.1));
+
+                    // Move Opponent Mesh
+                    opponentMesh.position.x = gameData.ball.pos.x;
+                    playSound('hit');
+                } else {
+                    // Opponent Missed (Player Point)
+                    gameData.score.player++;
+                    playSound('score');
+                    endRally();
+                }
+            }
+
+            // 5. Out of bounds (Behind Player)
+            if (gameData.ball.pos.z > 6) {
+                // Player Missed
+                gameData.score.opponent++;
+                playSound('loss');
+                endRally();
+            }
+
+            // Update Mesh
+            ballMesh.position.copy(gameData.ball.pos);
+
+            // Rotate Ball
+            ballMesh.rotation.x += gameData.ball.vel.z * 0.1;
+        }
+
+        function updateParticles(dt) {
+            // Simple particle logic
+            // For now, just a placeholder or basic system if we had time.
+            // Using the flash light is good enough for now, but let's shake!
+        }
+
+        function triggerHitFX(pos) {
+            // Screen Shake
+            gameData.effects.shake = 0.5;
+
+            // Log for debug
+            // console.log("Boom!");
+        }
+
+        function updateTrail() {
+            trailPositions.unshift(gameData.ball.pos.x, gameData.ball.pos.y, gameData.ball.pos.z);
+            if (trailPositions.length > MAX_TRAIL * 3) {
+                trailPositions.pop(); trailPositions.pop(); trailPositions.pop();
+            }
+
+            const posAttr = trailLine.geometry.attributes.position;
+            for (let i = 0; i < trailPositions.length / 3; i++) {
+                posAttr.setXYZ(i, trailPositions[i * 3], trailPositions[i * 3 + 1], trailPositions[i * 3 + 2]);
+            }
+            posAttr.needsUpdate = true;
+        }
+
+        // ... (rest of code)
+
+        function showSpeedUp() {
+            speedIndicator.style.opacity = 1;
+            setTimeout(() => {
+                speedIndicator.style.opacity = 0;
+            }, 1500);
+        }
+
+        function endRally() {
+            gameData.ball.active = false;
+            updateUI();
+
+            // Check Win Condition
+            if (gameData.score.player >= 5 || gameData.score.opponent >= 5) {
+                currentState = STATE.GAME_OVER;
+                gameOverScreen.classList.remove('hidden');
+                document.getElementById('final-score').innerText = `You: ${gameData.score.player} - Opponent: ${gameData.score.opponent}`;
+                document.getElementById('game-over-title').innerText = gameData.score.player > gameData.score.opponent ? "YOU WIN!" : "GAME OVER";
+            } else {
+                // Next Point
+                setTimeout(() => {
+                    startRally();
+                }, 1000);
+            }
+        }
+
+        function updateUI() {
+            scoreBoard.innerText = `Player: ${gameData.score.player} | Opponent: ${gameData.score.opponent}`;
+            rallyCounter.innerText = `Rally: ${gameData.score.rally}`;
+        }
+
+        function resetGame() {
+            gameOverScreen.classList.add('hidden');
+            gameData.ball.vel.set(0, 0, 0);
+            gameData.ball.pos.set(0, 1, -8);
+            reqPermissionAndStart();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            updatePhysics();
+            renderer.render(scene, camera);
+        }
+
+        // Start the game
+        init();
+    </script>
+</body>
+
+</html>
